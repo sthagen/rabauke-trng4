@@ -74,8 +74,7 @@ namespace trng {
     // sets all bits below the argument's most significant bit to one
     template<typename T>
     TRNG_CUDA_ENABLE constexpr T mask(const T x) {
-      return (x == trng::math::numeric_limits<T>::max() and
-              trng::math::numeric_limits<T>::radix == 2)
+      return (x == math::numeric_limits<T>::max() and math::numeric_limits<T>::radix == 2)
                  ? x
                  : ceil2(x + T(1)) - T(1);
     }
@@ -125,7 +124,7 @@ namespace trng {
       int32_t flast{0}, f{1}, m1{m};
       while (a > 1) {
         int32_t temp{m1 % a};
-        int32_t q{m1 / a};
+        const int32_t q{m1 / a};
         m1 = a;
         a = temp;
         temp = f;
@@ -315,7 +314,7 @@ namespace trng {
 #endif
 
     template<int32_t m, int32_t r>
-    TRNG_CUDA_ENABLE inline int32_t modulo(uint64_t x) {
+    TRNG_CUDA_ENABLE int32_t modulo(uint64_t x) {
       static_assert(m > 0, "must be positive");
       static_assert(r > 0, "must be positive");
       return modulo_helper<m, log2_floor(r)>::modulo(x);

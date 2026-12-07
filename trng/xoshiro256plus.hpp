@@ -39,7 +39,6 @@
 #include <trng/utility.hpp>
 #include <trng/int_types.hpp>
 #include <trng/generate_canonical.hpp>
-#include <trng/linear_algebra.hpp>
 #include <climits>
 #include <stdexcept>
 #include <ostream>
@@ -62,7 +61,9 @@ namespace trng {
     static constexpr result_type max_ = ~result_type(0);
 
   public:
+    TRNG_CUDA_ENABLE
     static constexpr result_type min() { return min_; }
+    TRNG_CUDA_ENABLE
     static constexpr result_type max() { return max_; }
 
     // Status class
@@ -74,21 +75,6 @@ namespace trng {
       explicit status_type(result_type r0, result_type r1, result_type r2, result_type r3)
           : r{r0, r1, r2, r3} {}
 
-    private:
-      struct eye {};
-      explicit status_type(int i, eye) : status_type() {
-        const result_type mask{result_type(1) << 63};
-        if (i < 64)
-          *this = status_type{mask >> i, 0, 0, 0};
-        else if (i < 2 * 64)
-          *this = status_type{0, mask >> (i - 64), 0, 0};
-        else if (i < 3 * 64)
-          *this = status_type{0, 0, mask >> (i - 2 * 64), 0};
-        else
-          *this = status_type{0, 0, 0, mask >> (i - 3 * 64)};
-      }
-
-    public:
       friend class xoshiro256plus;
 
       // Equality comparable concept
@@ -119,20 +105,6 @@ namespace trng {
           S = S_new;
         in.flags(flags);
         return in;
-      }
-
-      vector<GF2, 256> to_vector() const {
-        vector<GF2, 256> res;
-        const result_type mask{result_type(1) << 63};
-        for (int i{0}; i < 64; ++i)
-          res(i) = GF2(((r[0] << i) & mask) > 0);
-        for (int i{0}; i < 64; ++i)
-          res(i + 64) = GF2(((r[1] << i) & mask) > 0);
-        for (int i{0}; i < 64; ++i)
-          res(i + 2 * 64) = GF2(((r[2] << i) & mask) > 0);
-        for (int i{0}; i < 64; ++i)
-          res(i + 3 * 64) = GF2(((r[3] << i) & mask) > 0);
-        return res;
       }
     };
 
@@ -173,7 +145,7 @@ namespace trng {
         std::basic_ostream<char_t, traits_t> &out, const xoshiro256plus &R) {
       std::ios_base::fmtflags flags(out.flags());
       out.flags(std::ios_base::dec | std::ios_base::fixed | std::ios_base::left);
-      out << '[' << xoshiro256plus::name() << ' ' << R.S << ']';
+      out << '[' << name() << ' ' << R.S << ']';
       out.flags(flags);
       return out;
     }
@@ -181,11 +153,11 @@ namespace trng {
     template<typename char_t, typename traits_t>
     friend std::basic_istream<char_t, traits_t> &operator>>(
         std::basic_istream<char_t, traits_t> &in, xoshiro256plus &R) {
-      xoshiro256plus::status_type S_new;
+      status_type S_new;
       std::ios_base::fmtflags flags(in.flags());
       in.flags(std::ios_base::dec | std::ios_base::fixed | std::ios_base::left);
       in >> utility::ignore_spaces();
-      in >> utility::delim('[') >> utility::delim(xoshiro256plus::name()) >>
+      in >> utility::delim('[') >> utility::delim(name()) >>
           utility::delim(' ') >> S_new >> utility::delim(']');
       if (in) {
         R.S = S_new;
@@ -215,6 +187,30 @@ namespace trng {
 
     TRNG_CUDA_ENABLE
     void step();
+
+    // The state transition is a linear map over F_2. Its characteristic polynomial p lets us
+    // represent a jump by n steps with x^n mod p: evaluating that polynomial at the transition
+    // map gives the same result as applying the map n times (see
+    // https://prng.di.unimi.it/f2x.c).
+
+    struct polynomial {
+      result_type c[4]{0, 0, 0, 0};
+
+      TRNG_CUDA_ENABLE
+      result_type &operator[](const int i) { return c[i]; }
+
+      TRNG_CUDA_ENABLE
+      const result_type &operator[](const int i) const { return c[i]; }
+    };
+
+    TRNG_CUDA_ENABLE
+    static void mul_x(polynomial &);
+
+    TRNG_CUDA_ENABLE
+    static void mul_mod(polynomial &, const polynomial &);
+
+    TRNG_CUDA_ENABLE
+    void jump_poly(const polynomial &);
   };
 
   // Inline and template methods
@@ -243,67 +239,85 @@ namespace trng {
 
   // Parallel random number generator concept
 
+  // Multiply a by x modulo p. The four words store coefficients in increasing degree order;
+  // when the x^256 term appears, reduce it using the characteristic polynomial p.
   TRNG_CUDA_ENABLE
-  inline void xoshiro256plus::jump2(unsigned int s) {
-    matrix<GF2, 256> M;
-    for (int i{0}; i < 256; ++i) {
-      xoshiro256plus R;
-      R.S = status_type(i, status_type::eye{});
-      R.step();
-      const vector<GF2, 256> v{R.S.to_vector()};
-      for (int j{0}; j < 256; ++j)
-        M(j, i) = v(j);
-    }
+  inline void xoshiro256plus::mul_x(polynomial &a) {
+    // The 256 low-order coefficients of the characteristic polynomial of xoshiro256.
+    const polynomial p{0x9d116f2bb0f0f001u, 0x0280002bcefd1a5eu, 0x04b4edcf26259f85u,
+                       0x0003c03c3f3ecb19u};
+    const result_type carry{a[3] >> 63u};
+    a[3] = (a[3] << 1u) | (a[2] >> 63u);
+    a[2] = (a[2] << 1u) | (a[1] >> 63u);
+    a[1] = (a[1] << 1u) | (a[0] >> 63u);
+    a[0] <<= 1u;
+    if (carry != 0)
+      for (int i{0}; i < 4; ++i)
+        a[i] ^= p[i];
+  }
 
+  // Multiply a by b modulo p using Horner's rule on a's coefficients. In F_2, addition is XOR.
+  TRNG_CUDA_ENABLE
+  inline void xoshiro256plus::mul_mod(polynomial &a, const polynomial &b) {
+    polynomial r;
+    for (int k{255}; k >= 0; --k) {
+      mul_x(r);
+      if ((a[k / 64] >> (k % 64)) & 1u)
+        for (int i{0}; i < 4; ++i)
+          r[i] ^= b[i];
+    }
+    for (int i{0}; i < 4; ++i)
+      a[i] = r[i];
+  }
+
+  // Apply poly to the state: coefficient k selects the state after k transitions, and XOR
+  // combines the selected states. For a jump by n steps, poly is x^n mod p.
+  TRNG_CUDA_ENABLE
+  inline void xoshiro256plus::jump_poly(const polynomial &poly) {
+    polynomial t;
+    for (int k{0}; k < 256; ++k) {
+      if ((poly[k / 64] >> (k % 64)) & 1u)
+        for (int i{0}; i < 4; ++i)
+          t[i] ^= S.r[i];
+      step();
+    }
+    for (int i{0}; i < 4; ++i)
+      S.r[i] = t[i];
+  }
+
+  TRNG_CUDA_ENABLE
+  inline void xoshiro256plus::jump2(const unsigned int s) {
+    // Repeated squaring gives x^(2^s) mod p, the polynomial for a jump of 2^s steps.
+    polynomial poly{2, 0, 0, 0};  // x
     for (unsigned int i{0}; i < s; ++i)
-      M = power(M, 2);
-    const vector<GF2, 256> v0{S.to_vector()};
-    const vector<GF2, 256> v1{M * v0};
-
-    for (int j{0}; j < 4; ++j) {
-      result_type r_j{0};
-      for (int i{0}; i < 64; ++i) {
-        r_j <<= 1;
-        if (static_cast<bool>(v1(i + 64 * j)))
-          r_j |= 1;
-      }
-      S.r[j] = r_j;
-    }
+      mul_mod(poly, poly);
+    jump_poly(poly);
   }
 
   TRNG_CUDA_ENABLE
   inline void xoshiro256plus::jump(unsigned long long s) {
-    if (s < 16) {
-      for (unsigned int i{0}; i < s; ++i)
+    if (s < 8192) {  // stepping is faster for short distances
+      for (unsigned long long i{0}; i < s; ++i)
         step();
     } else {
-      matrix<GF2, 256> M;
-      for (int i{0}; i < 256; ++i) {
-        xoshiro256plus R;
-        R.S = status_type(i, status_type::eye{});
-        R.step();
-        const vector<GF2, 256> v{R.S.to_vector()};
-        for (int j{0}; j < 256; ++j)
-          M(j, i) = v(j);
+      // Binary exponentiation computes x^s mod p, the polynomial for a jump of s steps.
+      polynomial poly{1, 0, 0, 0};
+      int k{63};
+      while (((s >> k) & 1u) == 0)
+        --k;
+      for (; k >= 0; --k) {
+        mul_mod(poly, poly);
+        if ((s >> k) & 1u)
+          mul_x(poly);
       }
-
-      const vector<GF2, 256> v0{S.to_vector()};
-      const vector<GF2, 256> v1{power(M, s) * v0};
-
-      for (int j{0}; j < 4; ++j) {
-        result_type r_j{0};
-        for (int i{0}; i < 64; ++i) {
-          r_j <<= 1;
-          if (static_cast<bool>(v1(i + 64 * j)))
-            r_j |= 1;
-        }
-        S.r[j] = r_j;
-      }
+      jump_poly(poly);
     }
   }
 
   TRNG_CUDA_ENABLE
-  inline void xoshiro256plus::discard(unsigned long long s) { jump(s); }
+  inline void xoshiro256plus::discard(unsigned long long s) {
+    jump(s);
+  }
 
 }  // namespace trng
 

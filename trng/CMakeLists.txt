@@ -45,6 +45,11 @@ set(HEADER_FILES
     mrg_status.hpp
     mt19937_64.hpp
     mt19937.hpp
+    mwc_detail.hpp
+    mwc128x.hpp
+    mwc192x.hpp
+    mwc128x32.hpp
+    mwc64x32.hpp
     negative_binomial_dist.hpp
     normal_dist.hpp
     pareto_dist.hpp
@@ -88,6 +93,10 @@ set(SOURCE_FILES
     mrg5s.cc
     mt19937_64.cc
     mt19937.cc
+    mwc128x.cc
+    mwc192x.cc
+    mwc128x32.cc
+    mwc64x32.cc
     xoshiro256plus.cc
     yarn2.cc
     yarn3.cc
@@ -100,6 +109,7 @@ set(SOURCE_FILES
 add_library(trng4 ${SOURCE_FILES})
 add_library(trng4::trng4 ALIAS trng4)
 set_target_properties(trng4 PROPERTIES EXPORT_NAME trng4)
+target_compile_features(trng4 PUBLIC cxx_std_11)
 
 generate_export_header(trng4 EXPORT_FILE_NAME trng_export.hpp)
 target_include_directories(trng4 PUBLIC

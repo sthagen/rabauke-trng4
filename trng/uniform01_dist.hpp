@@ -59,11 +59,11 @@ namespace trng {
       friend class uniform01_dist<float_t>;
 
       // Equality comparable concept
-      friend TRNG_CUDA_ENABLE inline bool operator==(const param_type &, const param_type &) {
+      friend TRNG_CUDA_ENABLE bool operator==(const param_type &, const param_type &) {
         return true;
       }
 
-      friend TRNG_CUDA_ENABLE inline bool operator!=(const param_type &, const param_type &) {
+      friend TRNG_CUDA_ENABLE bool operator!=(const param_type &, const param_type &) {
         return false;
       }
 
@@ -152,14 +152,14 @@ namespace trng {
 
   // Equality comparable concept
   template<typename float_t>
-  TRNG_CUDA_ENABLE inline bool operator==(const uniform01_dist<float_t> &g1,
-                                          const uniform01_dist<float_t> &g2) {
+  TRNG_CUDA_ENABLE bool operator==(const uniform01_dist<float_t> &g1,
+                                   const uniform01_dist<float_t> &g2) {
     return g1.param() == g2.param();
   }
 
   template<typename float_t>
-  TRNG_CUDA_ENABLE inline bool operator!=(const uniform01_dist<float_t> &g1,
-                                          const uniform01_dist<float_t> &g2) {
+  TRNG_CUDA_ENABLE bool operator!=(const uniform01_dist<float_t> &g1,
+                                   const uniform01_dist<float_t> &g2) {
     return g1.param() != g2.param();
   }
 
